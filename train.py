@@ -12,6 +12,7 @@ import sys
 import traceback
 import time
 import threading
+import wandb
 
 
 # PREFER SETTING ENVIRONMENT VARIABLES IN launch.sh
@@ -38,6 +39,7 @@ from utils import print_memory_stats, setup_seed
 
 tokenizer = None  # Will be initialized after fork
 graceful_shutdown = False
+wandb_enabled = False  # Will be set based on run name
 
 
 def signal_handler(signum, frame):
@@ -488,6 +490,24 @@ def train_epoch_with_accumulation(model, dataloader, optimizer, scheduler, epoch
                     avg_loss_so_far = total_loss / (step + 1)
                     print(f"[Rank {rank}] Step {step + 1}: Average Loss so far: {avg_loss_so_far:.4f}")
 
+                    # Log to wandb
+                    if wandb_enabled:
+                        current_lr = scheduler.get_last_lr()[0] if scheduler else args.learning_rate
+                        allocated_gb = torch.cuda.memory_allocated() / 1024**3
+                        reserved_gb = torch.cuda.memory_reserved() / 1024**3
+                        peak_gb = torch.cuda.max_memory_allocated() / 1024**3
+
+                        wandb.log({
+                            "train/loss": loss.item() * accumulation_steps,
+                            "train/avg_loss": avg_loss_so_far,
+                            "train/learning_rate": current_lr,
+                            "train/epoch": epoch,
+                            "train/step": step + 1,
+                            "system/gpu_memory_allocated_gb": allocated_gb,
+                            "system/gpu_memory_reserved_gb": reserved_gb,
+                            "system/gpu_memory_peak_gb": peak_gb,
+                        })
+
             except RuntimeError as e:
                 if "out of memory" in str(e):
                     if rank == 0:
@@ -674,8 +694,36 @@ def main(args):
     # Setup distributed training
     rank, world_size = setup()
     setup_seed(42 + rank)
-    
-    # Initialize tokenizer after fork   
+
+    # Initialize Weights & Biases (only on rank 0)
+    global wandb_enabled
+    if rank == 0 and args.wandb_run_name and args.wandb_run_name != "dummy":
+        wandb_enabled = True
+        wandb.init(
+            project=args.wandb_project,
+            entity=args.wandb_entity,
+            name=args.wandb_run_name,
+            config={
+                "model_name": args.model_name,
+                "batch_size": args.batch_size,
+                "learning_rate": args.learning_rate,
+                "num_epochs": args.num_epochs,
+                "max_length": args.max_length,
+                "lora_rank": args.lora_rank,
+                "lora_alpha": args.lora_alpha,
+                "lora_dropout": args.lora_dropout,
+                "target_modules": args.target_modules,
+                "gradient_accumulation_steps": args.gradient_accumulation_steps,
+                "weight_decay": args.weight_decay,
+                "grad_clip": args.grad_clip,
+                "world_size": world_size,
+            }
+        )
+        print(f"Weights & Biases initialized: {args.wandb_project}/{args.wandb_run_name}")
+    elif rank == 0:
+        print("Weights & Biases logging disabled")
+
+    # Initialize tokenizer after fork
     tokenizer = get_tokenizer(args.model_name)
     
     # Initialize model on meta device for FSDP2
@@ -847,7 +895,16 @@ def main(args):
             
             if rank == 0:
                 print(f"Epoch {epoch + 1} - Average Loss: {avg_loss:.4f}")
-            
+
+                # Log epoch metrics to wandb
+                if wandb_enabled:
+                    peak_memory = torch.cuda.max_memory_allocated() / 1024**3
+                    wandb.log({
+                        "epoch/avg_loss": avg_loss,
+                        "epoch/number": epoch + 1,
+                        "epoch/peak_memory_gb": peak_memory,
+                    })
+
             # Save checkpoint with improved error handling
             if (epoch + 1) % args.save_every == 0:
                 if rank == 0:
@@ -899,6 +956,8 @@ def main(args):
     except KeyboardInterrupt:
         if rank == 0:
             print("\nTraining interrupted by user")
+            if wandb_enabled:
+                wandb.finish()
         # Save emergency checkpoint
         metadata = {
             "epoch": epoch + 1 if 'epoch' in locals() else 0,
@@ -913,6 +972,8 @@ def main(args):
     except Exception as e:
         if rank == 0:
             print(f"Training failed with error: {e}")
+            if wandb_enabled:
+                wandb.finish()
         # Save emergency checkpoint
         try:
             metadata = {
@@ -994,6 +1055,11 @@ def main(args):
     if rank == 0:
         print("Training completed!")
 
+        # Finish wandb run
+        if wandb_enabled:
+            wandb.finish()
+            print("Weights & Biases run finished")
+
 
 
 if __name__ == "__main__":
@@ -1048,6 +1114,26 @@ if __name__ == "__main__":
     )
     parser.add_argument("--save-every", type=int, default=1, help="Save checkpoint every N epochs")
     parser.add_argument("--no-resume", action="store_true", help="Do not resume from previous checkpoint")
-    
+
+    # Weights & Biases arguments
+    parser.add_argument(
+        "--wandb-project",
+        type=str,
+        default="b3d-lora-trainer",
+        help="Weights & Biases project name",
+    )
+    parser.add_argument(
+        "--wandb-entity",
+        type=str,
+        default="marked23-self",
+        help="Weights & Biases entity name",
+    )
+    parser.add_argument(
+        "--wandb-run-name",
+        type=str,
+        default=None,
+        help="Weights & Biases run name (set to 'dummy' to disable wandb)",
+    )
+
     args = parser.parse_args()
     main(args)

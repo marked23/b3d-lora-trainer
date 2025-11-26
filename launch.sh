@@ -19,6 +19,13 @@ GRAD_ACCUMULATION_STEPS=4
 # Output directory
 OUTPUT_DIR="./checkpoints"
 
+# Weights & Biases configuration
+WANDB_PROJECT="b3d-lora-trainer"
+WANDB_ENTITY="marked23-self"
+WANDB_RUN_NAME="starcoder2-7b-lora-$(date +%Y%m%d-%H%M%S)"
+# Set to "dummy" to disable wandb logging
+# WANDB_RUN_NAME="dummy"
+
 # Create output directory
 mkdir -p $OUTPUT_DIR
 
@@ -76,4 +83,7 @@ OMP_NUM_THREADS=1 torchrun \
     --save-every 1 \
     --gradient-accumulation-steps $GRAD_ACCUMULATION_STEPS \
     --mixed-precision \
-    --no-resume
+    --no-resume \
+    --wandb-project $WANDB_PROJECT \
+    --wandb-entity $WANDB_ENTITY \
+    --wandb-run-name "$WANDB_RUN_NAME"

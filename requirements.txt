@@ -64,6 +64,7 @@ transformers==4.52.3
 typing_extensions==4.13.2
 tzdata==2025.2
 urllib3==2.4.0
+wandb==0.18.7
 wcwidth==0.2.13
 wheel==0.43.0
 xxhash==3.5.0
